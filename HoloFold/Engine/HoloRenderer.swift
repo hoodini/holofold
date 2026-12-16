@@ -203,7 +203,7 @@ final class HoloRenderer: @unchecked Sendable {
                 } else { figure(reveal < 1 ? set.growing : mirrored ? set.mirror : set.body) }
             }
 
-            // Far half of the range: the room, the mirror image in the floor, the light and the shadow on it.
+            // Far half of the range: the room and the mirror image in the floor.
             aim(encoder, f, middle, far)
             send(0)
             encoder.setDepthStencilState(see)
@@ -211,8 +211,9 @@ final class HoloRenderer: @unchecked Sendable {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 30)
             send(1)
             body(mirrored: true)
-            // Near half: the figure itself, always in front of all that.
-            aim(encoder, f, near, middle)
+            // Next quarter: the glass around the opening, and the light and the shadow on the floor.
+            let front = (near + middle) / 2
+            aim(encoder, f, front, middle)
             send(0)
             encoder.setDepthStencilState(solid)
             encoder.setRenderPipelineState(set.gate)
@@ -222,6 +223,8 @@ final class HoloRenderer: @unchecked Sendable {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             send(2)
             figure(set.shadow)
+            // Nearest quarter: the figure itself. Even a part that reaches behind the glass must not vanish behind its edge.
+            aim(encoder, f, near, front)
             send(0)
             body(mirrored: false)
         }
