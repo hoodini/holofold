@@ -281,11 +281,31 @@ static float3 studio(float3 d, float rough) {
     return 0.10 + box + cyan * left * 1.1 + (violet * 0.7 + 0.1) * right;
 }
 
+// Only the version used while the figure is being built may discard. Once it is complete it is drawn as a plain opaque surface,
+// so the GPU shades just the nearest layer of each pixel.
+constant bool building [[function_constant(0)]];
+
 fragment float4 solidFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]],
                               texture2d<float> colour [[texture(0)]], texture2d<float> material [[texture(1)]], texture2d<float> bumps [[texture(2)]]) {
     // It is built from the feet up, with a bright edge where it is still growing.
     float grown = u.info.y * 1.25 - in.local.y - hash(floor(in.local.xz * 90.0)) * 0.08;
-    if (grown < 0.0) discard_fragment();
+    if (building && grown < 0.0) discard_fragment();
+
+    // The mirror image fades out with height. Most of it is invisible and needs no light.
+    float alpha = 1.0;
+    if (u.floor.w == 1.0) {
+        alpha = 0.30 * pow(saturate(1.0 - (2.0 * u.floor.x - in.world.y - u.floor.x) / (u.floor.z * 0.55)), 1.8);
+        if (alpha < 0.002) return float4(0);
+        // What is left is faint, so it gets soft light without textures for gloss and relief.
+        if (!building && u.info.z == 0.0) {
+            float3 n = normalize(in.normal), soft = colour.sample(smoothSampler, in.uv, bias(1.0)).rgb;
+            float3 light = float3(0.95 * saturate(dot(n, normalize(keyLight)))) + mix(float3(0.10, 0.10, 0.15), float3(0.30, 0.31, 0.36), n.y * 0.5 + 0.5);
+            light += cyan * saturate(-n.x) * 0.8 + violet * saturate(n.x) * 0.7;
+            float3 c = soft * light * mix(0.62, 1.0, smoothstep(0.0, 0.16, (u.floor.x - in.world.y) / u.floor.z));
+            if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));
+            return float4(min(c, 1.0) * alpha, alpha);
+        }
+    }
 
     float3 base = colour.sample(smoothSampler, in.uv).rgb;
     float2 orm = material.sample(smoothSampler, in.uv).gb;
@@ -315,14 +335,12 @@ fragment float4 solidFragment(SolidVarying in [[stage_in]], constant SolidUnifor
         float rim = pow(1.0 - saturate(dot(n, v)), 2.2);
         c = hologram(c, world, rim, u.info.x);
     }
-    c += cyan * smoothstep(0.05, 0.0, grown) * 2.5;
+    if (building) c += cyan * smoothstep(0.05, 0.0, grown) * 2.5;
     // Roll off only the brightest part, by brightness and not per channel, so colours stay as painted.
     float bright = max3(c.r, c.g, c.b);
     if (bright > 0.6) c *= (0.6 + 0.4 * (1.0 - exp(-(bright - 0.6) / 0.4))) / bright;
     // Blue things have almost no red, so the red eye gets the brightness instead.
     if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));
-    float alpha = 1.0;
-    if (u.floor.w == 1.0) alpha = 0.30 * pow(saturate(1.0 - (world.y - u.floor.x) / (u.floor.z * 0.55)), 1.8);
     return float4(c * alpha, alpha);
 }
 

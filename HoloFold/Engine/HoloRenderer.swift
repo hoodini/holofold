@@ -55,7 +55,7 @@ final class HoloRenderer: @unchecked Sendable {
     let device: MTLDevice
     let queue: MTLCommandQueue
     /// One set of pipelines per colour mask: everything, red only (left eye), green and blue only (right eye).
-    private struct Pipelines { let mesh, points, dust, floor, wash, body, bodyPoints, shadow, room, pool: MTLRenderPipelineState }
+    private struct Pipelines { let mesh, points, dust, floor, wash, body, growing, mirror, bodyPoints, shadow, room, pool: MTLRenderPipelineState }
     private let pipelines: [Pipelines]
     private let solid, see: MTLDepthStencilState
     private let columns = 300
@@ -80,17 +80,19 @@ final class HoloRenderer: @unchecked Sendable {
         let source = try! String(contentsOf: Bundle.main.url(forResource: "Hologram.metal", withExtension: "txt")!, encoding: .utf8)
         let library = try! gpu.makeLibrary(source: source, options: nil)
 
-        func pipeline(_ vertex: String, _ fragment: String, _ mask: MTLColorWriteMask) -> MTLRenderPipelineState {
+        func pipeline(_ vertex: String, _ fragment: String, _ mask: MTLColorWriteMask, building: Bool = false, opaque: Bool = false) -> MTLRenderPipelineState {
+            let constants = MTLFunctionConstantValues()
+            withUnsafeBytes(of: building) { constants.setConstantValue($0.baseAddress!, type: .bool, index: 0) }
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
-            d.fragmentFunction = library.makeFunction(name: fragment)
+            d.fragmentFunction = try! library.makeFunction(name: fragment, constantValues: constants)
             d.rasterSampleCount = Self.samples
             d.depthAttachmentPixelFormat = Self.depth
             let c = d.colorAttachments[0]!
             c.pixelFormat = Self.colour
             c.writeMask = mask
             // Premultiplied: alpha 1 covers, alpha 0 adds light.
-            c.isBlendingEnabled = true
+            c.isBlendingEnabled = !opaque
             c.sourceRGBBlendFactor = .one
             c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .one
@@ -100,7 +102,8 @@ final class HoloRenderer: @unchecked Sendable {
         pipelines = [MTLColorWriteMask.all, .red, [.green, .blue]].map { mask in
             Pipelines(mesh: pipeline("meshVertex", "meshFragment", mask), points: pipeline("pointVertex", "pointFragment", mask),
                       dust: pipeline("dustVertex", "dustFragment", mask), floor: pipeline("floorVertex", "floorFragment", mask),
-                      wash: pipeline("washVertex", "washFragment", mask), body: pipeline("solidVertex", "solidFragment", mask),
+                      wash: pipeline("washVertex", "washFragment", mask), body: pipeline("solidVertex", "solidFragment", mask, opaque: true),
+                      growing: pipeline("solidVertex", "solidFragment", mask, building: true), mirror: pipeline("solidVertex", "solidFragment", mask),
                       bodyPoints: pipeline("solidPointVertex", "pointFragment", mask), shadow: pipeline("solidVertex", "shadowFragment", mask),
                       room: pipeline("roomVertex", "roomFragment", mask), pool: pipeline("poolVertex", "poolFragment", mask))
         }
@@ -189,12 +192,12 @@ final class HoloRenderer: @unchecked Sendable {
                 encoder.setRenderPipelineState(state)
                 encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indices, indexBufferOffset: 0)
             }
-            func body() {
+            func body(mirrored: Bool) {
                 encoder.setDepthStencilState(solid)
                 if look.style == .particles {
                     encoder.setRenderPipelineState(set.bodyPoints)
                     encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: mesh.vertexCount)
-                } else { figure(set.body) }
+                } else { figure(reveal < 1 ? set.growing : mirrored ? set.mirror : set.body) }
             }
 
             // Far half of the range: the room, the mirror image in the floor, the light and the shadow on it.
@@ -204,7 +207,7 @@ final class HoloRenderer: @unchecked Sendable {
             encoder.setRenderPipelineState(set.room)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 30)
             send(1)
-            body()
+            body(mirrored: true)
             // Near half: the figure itself, always in front of all that.
             aim(encoder, f, near, middle)
             send(0)
@@ -214,7 +217,7 @@ final class HoloRenderer: @unchecked Sendable {
             send(2)
             figure(set.shadow)
             send(0)
-            body()
+            body(mirrored: false)
         }
     }
 
