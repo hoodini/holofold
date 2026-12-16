@@ -23,7 +23,11 @@ struct ViewerView: View {
                 .accessibilityElement()
                 .accessibilityLabel("Hologram")
             touchLayer
-            if showControls { controls.transition(.opacity) }
+            if showControls { controls.transition(.opacity) } else if model.cameraOnFloor, model.status == .searching {
+                // Without the camera there is no depth, so this one hint outlives the controls.
+                statusChip.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .allowsHitTesting(false).transition(.opacity)
+            }
         }
         .statusBarHidden(!showControls)
         .persistentSystemOverlays(.hidden)

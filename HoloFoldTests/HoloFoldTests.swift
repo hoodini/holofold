@@ -69,6 +69,16 @@ final class HoloFoldTests: XCTestCase {
         XCTAssertEqual(last, 0.29, accuracy: 0.02)
     }
 
+    func testPictureMovesToTheOpenEye() {
+        var eye = OpenEye(), share: Float = 0
+        for i in 0..<60 { share = eye(left: 0.25, right: i % 30 < 4 ? 0.06 : 0.22) }
+        XCTAssertEqual(share, 0.5, accuracy: 0.001, "a blink must not move the picture")
+        for _ in 0..<60 { share = eye(left: 0.25, right: 0.08) }
+        XCTAssertEqual(share, 0, accuracy: 0.01)
+        for _ in 0..<60 { share = eye(left: 0.25, right: 0.24) }
+        XCTAssertEqual(share, 0.5, accuracy: 0.01)
+    }
+
     func testDepthEdgesBecomeClean() {
         var ramp = Plane(width: 20, height: 3)
         for y in 0..<3 { for x in 0..<20 { ramp.values[y * 20 + x] = min(max((Float(x) - 8) / 4, 0), 1) } }

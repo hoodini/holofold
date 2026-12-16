@@ -228,6 +228,8 @@ struct SolidUniforms {
     float4 info;    // time, reveal 0...1, style, red and cyan glasses
     float4 floor;   // floor height, centre z, figure scale, pass (0 figure, 1 mirror image, 2 shadow)
     float4 room;    // half width, bottom, top, 1 on a table
+    float4 gate;    // the opening in the glass: half width, bottom, top (along the glass); w = line width
+    float4 glass;   // direction "up" along the glass, w = 1 if the figure's floor is also a display
 };
 
 struct SolidIn { packed_float3 position, normal; packed_float4 tangent; packed_float2 uv; };
@@ -238,6 +240,20 @@ struct SolidVarying {
     float side;
     float2 uv;
 };
+
+// Where the line of sight to `p` crosses the glass: across, and up along it.
+static float2 crossing(float3 p, constant SolidUniforms &u) {
+    float3 up = u.glass.xyz, n = cross(float3(1, 0, 0), up), d = p - u.eye.xyz;
+    float3 hit = u.eye.xyz - d * dot(u.eye.xyz, n) / dot(d, n);
+    return float2(hit.x, dot(hit, up));
+}
+
+// Distance outside (+) or inside (-) the edge of the opening.
+static float beyondGate(float2 q, constant SolidUniforms &u) {
+    float2 middle = float2(0, (u.gate.y + u.gate.z) * 0.5), half_ = float2(u.gate.x, (u.gate.z - u.gate.y) * 0.5);
+    float2 d = abs(q - middle) - half_ + 0.004;
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - 0.004;
+}
 
 constant float3 keyLight = float3(-0.42, 0.78, 0.46);
 
@@ -347,7 +363,7 @@ fragment float4 solidFragment(SolidVarying in [[stage_in]], constant SolidUnifor
 fragment float4 shadowFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]]) {
     if (u.info.y * 1.25 < in.local.y) discard_fragment();
     // Sharp at the feet, gone higher up, like a shadow from a large lamp.
-    return float4(0, 0, 0, 0.42 * saturate(1.0 - in.local.y * 1.15));
+    return float4(0, 0, 0, 0.80 * saturate(1.0 - in.local.y * 0.95));
 }
 
 vertex Varying solidPointVertex(uint id [[vertex_id]], constant SolidUniforms &u [[buffer(0)]], const device SolidIn *in [[buffer(1)]],
@@ -394,6 +410,7 @@ vertex SolidVarying roomVertex(uint id [[vertex_id]], constant SolidUniforms &u 
 }
 
 fragment float4 roomFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]]) {
+    if (beyondGate(crossing(in.world, u), u) > 0.0) discard_fragment();
     float2 cell = in.local.xy / (u.room.x / 4.0);
     float2 gap = abs(fract(cell - 0.5) - 0.5), w = fwidth(cell);
     float2 line = 1.0 - smoothstep(w * 0.6, w * 1.6, gap);
@@ -403,6 +420,29 @@ fragment float4 roomFragment(SolidVarying in [[stage_in]], constant SolidUniform
     float3 c = tint * (lines * mix(0.20, 0.07, deep) + 0.010);
     if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));
     return float4(c * u.info.y, 0);
+}
+
+// The glass around the opening: black like the edge of the phone, with a bright line where the opening begins.
+// The figure reaches past that line and covers it, which is what tells the eye that it stands in front of the glass.
+vertex SolidVarying gateVertex(uint id [[vertex_id]], constant SolidUniforms &u [[buffer(0)]]) {
+    float2 q = float2(id & 1, id >> 1);
+    float reach = u.gate.z - u.gate.y;
+    float2 p = float2(mix(-u.gate.x - reach, u.gate.x + reach, q.x), mix(u.glass.w > 0.5 ? 0.0 : u.gate.y - reach, u.gate.z + reach, q.y));
+    SolidVarying out;
+    out.world = float3(p.x, 0, 0) + u.glass.xyz * p.y;
+    out.position = u.clip * float4(out.world, 1);
+    out.local = 0; out.normal = 0; out.tangent = 0; out.side = 0; out.uv = p;
+    return out;
+}
+
+fragment float4 gateFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]]) {
+    float d = beyondGate(in.uv, u);
+    if (d < -u.gate.w) discard_fragment();
+    float3 tint = mix(cyan, violet * 1.5, saturate(in.uv.x / u.gate.x * 0.5 + 0.5));
+    float line = smoothstep(u.gate.w, u.gate.w * 0.7, abs(d));
+    float3 c = mix(tint, float3(1), 0.62) * line + tint * exp(-max(d, 0.0) * 420.0) * 0.30;
+    if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));
+    return float4(c * u.info.y, 1);
 }
 
 // The light the figure stands in.
@@ -418,7 +458,8 @@ vertex SolidVarying poolVertex(uint id [[vertex_id]], constant SolidUniforms &u 
 
 fragment float4 poolFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]]) {
     float r = length(in.uv);
-    float glow = pow(saturate(1.0 - r), 1.6) * 0.075;
+    // Bright enough for the shadow to show: a shadow is what says how far above the floor things are.
+    float glow = pow(saturate(1.0 - r), 1.25) * (u.glass.w > 0.5 ? 0.26 : 0.10);
     float ring = exp(-pow((r - 0.72) * 46.0, 2.0)) * 0.5 + exp(-pow((r - 0.72) * 12.0, 2.0)) * 0.08;
     float3 c = float3(0.75, 0.82, 1.0) * glow + mix(cyan, violet, saturate(in.uv.x * 0.5 + 0.5)) * ring * (0.85 + 0.15 * sin(u.info.x * 1.6));
     if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));

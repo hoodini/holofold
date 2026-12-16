@@ -55,7 +55,7 @@ final class HoloRenderer: @unchecked Sendable {
     let device: MTLDevice
     let queue: MTLCommandQueue
     /// One set of pipelines per colour mask: everything, red only (left eye), green and blue only (right eye).
-    private struct Pipelines { let mesh, points, dust, floor, wash, body, growing, mirror, bodyPoints, shadow, room, pool: MTLRenderPipelineState }
+    private struct Pipelines { let mesh, points, dust, floor, wash, body, growing, mirror, bodyPoints, shadow, room, gate, pool: MTLRenderPipelineState }
     private let pipelines: [Pipelines]
     private let solid, see: MTLDepthStencilState
     private let columns = 300
@@ -69,7 +69,7 @@ final class HoloRenderer: @unchecked Sendable {
 
     private struct SolidUniforms {
         var clip, model: simd_float4x4
-        var eye, info, floor, room: SIMD4<Float>
+        var eye, info, floor, room, gate, glass: SIMD4<Float>
     }
 
     private init() {
@@ -105,7 +105,7 @@ final class HoloRenderer: @unchecked Sendable {
                       wash: pipeline("washVertex", "washFragment", mask), body: pipeline("solidVertex", "solidFragment", mask, opaque: true),
                       growing: pipeline("solidVertex", "solidFragment", mask, building: true), mirror: pipeline("solidVertex", "solidFragment", mask),
                       bodyPoints: pipeline("solidPointVertex", "pointFragment", mask), shadow: pipeline("solidVertex", "shadowFragment", mask),
-                      room: pipeline("roomVertex", "roomFragment", mask), pool: pipeline("poolVertex", "poolFragment", mask))
+                      room: pipeline("roomVertex", "roomFragment", mask), gate: pipeline("gateVertex", "gateFragment", mask), pool: pipeline("poolVertex", "poolFragment", mask))
         }
 
         let d = MTLDepthStencilDescriptor()
@@ -165,7 +165,9 @@ final class HoloRenderer: @unchecked Sendable {
         let base = mesh.solid.turn * .pi / 180 + spin
         // Placed for the angle the viewer chose; the idle sway must not make it breathe in size.
         let place = mesh.place(angle: base, stage: stage, depth: look.depth)
-        let angle = base + 0.10 * sin(time * 0.55)
+        let angle = base + SolidPlace.swing * sin(time * 0.5)
+        let table = stage.pose == .tabletop
+        let gate = SolidPlace.gate(stage)
         let hover = mesh.solid.lift * place.scale * (1 + (mesh.solid.lift > 0 ? 0.25 * sin(time * 1.3) : 0))
         let c = cos(angle) * place.scale, s = sin(angle) * place.scale
         let model = simd_float4x4(columns: ([c, 0, -s, 0], [0, place.scale, 0, 0], [s, 0, c, 0], SIMD4(place.foot + [0, hover, 0], 1)))
@@ -177,7 +179,8 @@ final class HoloRenderer: @unchecked Sendable {
             var u = SolidUniforms(clip: OffAxis.matrix(eye: eye, surface: panel.surface), model: model, eye: SIMD4(eye, 1),
                                   info: [time, reveal, Float(look.style.rawValue), look.glasses ? 1 : 0],
                                   floor: [place.foot.y, place.foot.z, place.scale, 0],
-                                  room: [stage.width / 2, stage.pose == .tabletop ? 0 : -stage.height / 2, stage.pose == .tabletop ? stage.height : stage.height / 2, stage.pose == .tabletop ? 1 : 0])
+                                  room: [gate.x, gate.y, gate.z, table ? 1 : 0], gate: gate,
+                                  glass: SIMD4(table ? stage.panels[0].surface.up : [0, 1, 0], table ? 1 : 0))
             func send(_ pass: Float) {
                 u.floor.w = pass
                 encoder.setVertexBytes(&u, length: MemoryLayout<SolidUniforms>.stride, index: 0)
@@ -211,6 +214,9 @@ final class HoloRenderer: @unchecked Sendable {
             // Near half: the figure itself, always in front of all that.
             aim(encoder, f, near, middle)
             send(0)
+            encoder.setDepthStencilState(solid)
+            encoder.setRenderPipelineState(set.gate)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             encoder.setDepthStencilState(see)
             encoder.setRenderPipelineState(set.pool)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)

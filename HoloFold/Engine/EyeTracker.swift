@@ -28,10 +28,12 @@ final class EyeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     // Camera thread only.
     private var usingInner: Bool?
     private var fieldOfView: Float = 70
+    private var openEye = OpenEye()
     private var lastStatus = Status.off
     /// Quarter turns between each camera's sensor and the usual front-camera mounting. Not documented by Apple;
-    /// the inner camera's was measured on an iPhone Duo. Corrected below if faces keep appearing on their side.
+    /// both were measured on an iPhone Duo. Elsewhere corrected below if faces keep appearing on their side.
     private var mounting = [true: 3, false: 0]
+    private var mountingKnown = false
     private var sideways: (turns: Int, count: Int) = (0, 0)
     private var wanted = false
     #if DEBUG
@@ -132,10 +134,17 @@ final class EyeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 return report(.unavailable)
             }
             session.addOutput(output)
+            // The lens itself says how strongly it magnifies, which is more exact than the advertised field of view.
+            if let connection = output.connection(with: .video), connection.isCameraIntrinsicMatrixDeliverySupported {
+                connection.isCameraIntrinsicMatrixDeliveryEnabled = true
+            }
             session.commitConfiguration()
             let format = device.activeFormat
             let fov = device.isGeometricDistortionCorrectionEnabled ? format.geometricDistortionCorrectedVideoFieldOfView : format.videoFieldOfView
             fieldOfView = fov > 1 ? fov : 70
+            if #available(iOS 27.1, *) {
+                mountingKnown = [.builtInInnerUltraWideCamera, .builtInOuterUltraWideCamera].contains(device.deviceType)
+            }
             usingInner = inner
             eye.reset()
             #if DEBUG
@@ -166,10 +175,10 @@ final class EyeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
         #endif
 
-        // The picture is right for one viewer only: follow the nearest upright face.
+        // The picture is right for one viewer only: follow the nearest face.
         let face = request.results?.max { $0.boundingBox.width < $1.boundingBox.width }
-        if let face { learnMounting(from: face.roll?.floatValue ?? 0, inner: context.inner) }
-        guard let face, abs(face.roll?.floatValue ?? 0) < 0.9, let landmarks = face.landmarks,
+        if let face, !mountingKnown { learnMounting(from: face.roll?.floatValue ?? 0, inner: context.inner) }
+        guard let face, mountingKnown || abs(face.roll?.floatValue ?? 0) < 0.9, let landmarks = face.landmarks,
               let left = Self.centre(landmarks.leftPupil ?? landmarks.leftEye, size),
               let right = Self.centre(landmarks.rightPupil ?? landmarks.rightEye, size),
               simd_distance(left, right) > 4
@@ -177,11 +186,18 @@ final class EyeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             return report(.searching)
         }
 
-        let focal = rawWidth / 2 / tan(fieldOfView * .pi / 360)
+        let focal = Self.focal(of: buffer) ?? rawWidth / 2 / tan(fieldOfView * .pi / 360)
         // Turning the head brings the pupils closer together in the picture without moving it away.
         let turn = max(cos(face.yaw?.floatValue ?? 0), 0.5)
         let distance = min(max(focal * pupilDistance * turn / simd_distance(left, right), 0.12), 1.2)
-        let middle = (left + right) / 2
+        // With one eye closed the picture must be right for the other one, not for the point between them.
+        let share = openEye(left: Self.openness(landmarks.leftEye, size), right: Self.openness(landmarks.rightEye, size))
+        let middle = left + (right - left) * share
+        #if DEBUG
+        if now == logged {
+            print("sight: focal=\(focal) advertised=\(rawWidth / 2 / tan(fieldOfView * .pi / 360)) distance=\(distance) share=\(share) open=\(Self.openness(landmarks.leftEye, size)) \(Self.openness(landmarks.rightEye, size))")
+        }
+        #endif
         let x = (middle.x - Float(size.width) / 2) / focal * distance
         let y = (middle.y - Float(size.height) / 2) / focal * distance // Vision counts from the bottom
 
@@ -213,6 +229,26 @@ final class EyeTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         default: 0
         }
         return around[(usual + turns) % 4]
+    }
+
+    /// Focal length in pixels, as reported with the frame.
+    private static func focal(of buffer: CMSampleBuffer) -> Float? {
+        guard let data = CMGetAttachment(buffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix, attachmentModeOut: nil) as? Data,
+              data.count >= MemoryLayout<matrix_float3x3>.size else { return nil }
+        let length = data.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
+        return length > 1 ? length : nil
+    }
+
+    /// Area of the eye's outline compared with its length: small when the eyelids are closed, whatever the distance.
+    private static func openness(_ region: VNFaceLandmarkRegion2D?, _ size: CGSize) -> Float {
+        guard let points = region?.pointsInImage(imageSize: size), points.count > 3 else { return 0 }
+        var area = 0.0, length = 0.0
+        for (i, p) in points.enumerated() {
+            let q = points[(i + 1) % points.count]
+            area += p.x * q.y - q.x * p.y
+            for other in points { length = max(length, hypot(p.x - other.x, p.y - other.y)) }
+        }
+        return length > 0 ? Float(abs(area) / 2 / (length * length)) : 0
     }
 
     private static func centre(_ region: VNFaceLandmarkRegion2D?, _ size: CGSize) -> SIMD2<Float>? {

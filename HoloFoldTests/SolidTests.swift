@@ -12,11 +12,11 @@ final class SolidTests: XCTestCase {
                       Stage.make(size: size, fold: nil, hingeDegrees: 180, metresPerPoint: 0.0001658)]
         for stage in stages {
             for angle in stride(from: Float(0), to: 6.2, by: 0.7) {
-                let place = SolidPlace.fit(box, angle: angle, lift: 0, stage: stage, depth: 1)
+                let place = SolidPlace.fit(box, angle: angle, lift: 0, stage: stage, depth: 1, swing: SolidPlace.swing)
                 XCTAssertGreaterThan(place.scale, 0.02)
                 for x in [Float(-0.05), 0, 0.05] {
-                    for p in box {
-                        let q = SIMD3(p.x * cos(angle) + p.z * sin(angle), p.y, -p.x * sin(angle) + p.z * cos(angle)) * place.scale + place.foot
+                    for (p, turn) in box.flatMap({ p in [-SolidPlace.swing, 0, SolidPlace.swing].map { (p, angle + $0) } }) {
+                        let q = SIMD3(p.x * cos(turn) + p.z * sin(turn), p.y, -p.x * sin(turn) + p.z * cos(turn)) * place.scale + place.foot
                         XCTAssertTrue(stage.panels.contains { panel in
                             let c = OffAxis.matrix(eye: stage.restEye + [x, 0, 0], surface: panel.surface) * SIMD4(q, 1)
                             return abs(c.x) <= c.w * 1.001 && abs(c.y) <= c.w * 1.001

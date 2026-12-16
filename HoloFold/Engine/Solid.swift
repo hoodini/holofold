@@ -52,11 +52,27 @@ struct SolidPlace: Equatable {
         Self(scale: a.scale + (b.scale - a.scale) * t, foot: a.foot + (b.foot - a.foot) * t)
     }
 
+    /// How far the figure turns to each side by itself, in radians. Turning shows its shape even to a viewer who sits still.
+    static let swing: Float = 0.38
+
+    /// The opening in the glass that the figure comes out of: half width, bottom and top along the glass, line width.
+    /// It is smaller than the display, so that the figure can reach past it and still be drawn whole.
+    static func gate(_ stage: Stage) -> SIMD4<Float> {
+        let line: Float = 0.0011
+        return switch stage.pose {
+        case .tabletop: [stage.width * 0.29, 0, stage.height * 0.60, line]
+        case .window: [stage.width * 0.36, -stage.height * 0.36, stage.height * 0.36, line]
+        case .book: [stage.width * 0.28, -stage.height * 0.36, stage.height * 0.36, line]
+        }
+    }
+
     /// The largest size at which the whole figure is still drawn on glass when seen from the resting eye.
     /// A figure that is cut off by the edge of the display stops looking as if it stands in front of it.
-    static func fit(_ points: [SIMD3<Float>], angle: Float, lift: Float, stage: Stage, depth: Float) -> Self {
-        let c = cos(angle), s = sin(angle)
-        let turned = points.map { SIMD3<Float>($0.x * c + $0.z * s, $0.y + lift, -$0.x * s + $0.z * c) }
+    static func fit(_ points: [SIMD3<Float>], angle: Float, lift: Float, stage: Stage, depth: Float, swing: Float = 0) -> Self {
+        let turned = (swing == 0 ? [angle] : [angle - swing, angle, angle + swing]).flatMap { a in
+            let c = cos(a), s = sin(a)
+            return points.map { SIMD3<Float>($0.x * c + $0.z * s, $0.y + lift, -$0.x * s + $0.z * c) }
+        }
         let reach = turned.map(\.z).max() ?? 0, top = turned.map(\.y).max() ?? 1
         let floorDepth = stage.panels.last.map { simd_length($0.surface.upperLeft - $0.surface.lowerLeft) } ?? 0
         // How far in front of the fold, or of the flat glass, the nearest part comes.
@@ -67,7 +83,10 @@ struct SolidPlace: Equatable {
         }
         // Checked from both sides too, so leaning over does not push the figure off the glass.
         let lean: [Float] = stage.pose == .window ? [-0.05, 0.05] : [-0.08, 0, 0.08]
-        let views = lean.map { x in stage.panels.map { OffAxis.matrix(eye: stage.restEye + [x, 0, 0], surface: $0.surface) } }
+        var eyes = lean.map { stage.restEye + [$0, 0, 0] }
+        // Many people sit closer to a small stage than planned. Fitting the closest seat fully would make the figure tiny.
+        if stage.pose == .tabletop { eyes += lean.map { stage.restEye * 0.8 + [$0 * 0.6, 0, 0] } }
+        let views = eyes.map { eye in stage.panels.map { OffAxis.matrix(eye: eye, surface: $0.surface) } }
 
         func foot(_ scale: Float) -> SIMD3<Float> {
             [0, stage.pose == .tabletop ? 0.0005 : -top * scale / 2, front - reach * scale]
@@ -115,7 +134,7 @@ final class SolidMesh: @unchecked Sendable {
         (vertexCount, indexCount) = counts
         let made: (MTLBuffer?, MTLBuffer?, [SIMD3<Float>]) = data.withUnsafeBytes { raw in
             let base = raw.baseAddress!
-            let step = max(counts.0 / 1500, 1)
+            let step = max(counts.0 / 500, 1)
             let sample = Swift.stride(from: 0, to: counts.0, by: step).map { i in
                 SIMD3<Float>(raw.loadUnaligned(fromByteOffset: head + i * stride, as: Float.self),
                              raw.loadUnaligned(fromByteOffset: head + i * stride + 4, as: Float.self),
@@ -143,7 +162,7 @@ final class SolidMesh: @unchecked Sendable {
             if placesKey?.stage != stage || placesKey?.depth != depth {
                 placesKey = (stage, depth)
                 places = (0..<Self.steps).map {
-                    SolidPlace.fit(hull, angle: Float($0) / Float(Self.steps) * 2 * .pi, lift: solid.lift, stage: stage, depth: depth)
+                    SolidPlace.fit(hull, angle: Float($0) / Float(Self.steps) * 2 * .pi, lift: solid.lift, stage: stage, depth: depth, swing: SolidPlace.swing)
                 }
             }
             let turns = angle / (2 * .pi), at = (turns - floor(turns)) * Float(Self.steps)

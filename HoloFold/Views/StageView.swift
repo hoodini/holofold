@@ -103,7 +103,7 @@ struct StageView: UIViewRepresentable {
             #endif
             if let content, let born {
                 let reveal = UIAccessibility.isReduceMotionEnabled ? 1 : Float(min((now - born) / 1.3, 1))
-                HoloRenderer.shared.draw(content, stage: stage, eye: eye, look: model.look, spin: model.spin, reveal: reveal, time: Float(now - began),
+                HoloRenderer.shared.draw(content, stage: stage, eye: eye, look: model.look, spin: model.spin, reveal: reveal, time: UIAccessibility.isReduceMotionEnabled ? 0 : Float(now - began),
                                          pixelsPerPoint: view.drawableSize.width / size.width, into: encoder)
             }
             encoder.endEncoding()

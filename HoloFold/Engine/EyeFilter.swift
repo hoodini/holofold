@@ -39,3 +39,23 @@ struct EyeFilter {
         return 1 / (1 + tau / dt)
     }
 }
+
+/// Finds out whether the viewer looks with one eye. The two eyes are 6 cm apart, so at arm's length
+/// each of them needs a clearly different picture.
+struct OpenEye {
+    private var side = 0      // -1 only the left is open, 1 only the right, 0 both
+    private var waiting = 0   // frames in a row that disagree with `side`
+    private var share: Float = 0.5
+
+    /// How far from the left eye (0) to the right eye (1) the viewpoint lies. Glides, so the picture never jumps.
+    mutating func callAsFunction(left: Float, right: Float) -> Float {
+        let most = max(left, right), least = min(left, right)
+        // A blink closes both, and small differences are normal, so only a clear and lasting difference counts.
+        let closed = least < most * (side == 0 ? 0.55 : 0.75) && most > 0.05
+        let seen = closed ? (left > right ? -1 : 1) : 0
+        waiting = seen == side ? 0 : waiting + 1
+        if waiting >= 8 { side = seen; waiting = 0 }
+        share += ((Float(side) + 1) / 2 - share) * 0.2
+        return share
+    }
+}
