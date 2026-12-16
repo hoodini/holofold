@@ -1,5 +1,7 @@
 # App Store listing
 
+> Before submitting: another app, "Holofold 3D Hologram Projector", is already on the App Store (checked 16 December 2026). Choose a different name.
+
 ## English
 
 - **Name:** HoloFold: 3D Holograms
