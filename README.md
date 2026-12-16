@@ -5,7 +5,7 @@
 **Fold an iPhone Duo to a right angle, stand it on a table, and a figure stands up in front of the glass.**
 The front camera finds your eyes and the picture is redrawn for exactly where they are, up to 120 times a second.
 
-[עברית](README.he.md) · [Guide](docs/GUIDE.md) · [How it works](docs/HOW-IT-WORKS.md) · [Privacy](PRIVACY.md) · [Licence](LICENSING.md)
+[עברית](README.he.md) · [Guide](docs/GUIDE.md) · [How it works](docs/HOW-IT-WORKS.md) · [Support](SUPPORT.md) · [Privacy](PRIVACY.md) · [Licence](LICENSING.md)
 
 <p align="center"><img src="docs/images/lean.gif" width="480" alt="The folded display seen while leaning left and right: the dragon keeps its place and shows its sides"></p>
 

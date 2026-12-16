@@ -10,7 +10,7 @@ Last updated: 16 December 2026
 - **Motion.** The tilt of the phone moves the picture when the camera is not used. It is not stored.
 - **Children.** Nothing is collected from anyone, children included.
 
-Questions: [open an issue](https://github.com/hoodini/holofold/issues) or write through [yuv.ai](https://yuv.ai).
+Questions: [open an issue](https://github.com/hoodini/holofold/issues) or write through [yuv.ai/contact](https://yuv.ai/contact).
 
 ---
 

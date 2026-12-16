@@ -74,8 +74,8 @@ HoloFold מוצאת את העיניים בעזרת המצלמה הקדמית ו�
 | Category | Graphics & Design; second: Entertainment |
 | Price | Free |
 | Copyright | 2026 Yuval Avidani |
-| Privacy policy URL | https://github.com/hoodini/holofold/blob/main/PRIVACY.md (works only when the repository is public) |
-| Support URL | Must lead to real contact details |
+| Privacy policy URL | https://github.com/hoodini/holofold/blob/main/PRIVACY.md |
+| Support URL | https://github.com/hoodini/holofold/blob/main/SUPPORT.md |
 | App privacy | Data not collected |
 | Encryption | Already answered in the app: none beyond the system's |
 | Age rating | Answer the questionnaire; the dragon is mild fantasy, with no violence |

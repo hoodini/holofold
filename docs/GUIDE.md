@@ -10,10 +10,10 @@
 ## See the first hologram
 
 1. Open a figure.
-2. Fold the Duo to about 90-110 degrees and stand it on a table like a laptop.
+2. Fold the Duo to about 105 degrees and stand it on a table like a laptop.
 3. The camera is in one half only. If the app says the camera is on the table, turn the phone around.
-4. Sit 30-50 cm away, with your face in some light. The dot at the top turns cyan when your eyes are found.
-5. Move your head slowly sideways. Close one eye to make it stronger.
+4. Sit 35-45 cm away, with your face in some light. The dot at the top turns cyan when your eyes are found.
+5. Move your head slowly sideways. Close one eye and wait a second: the picture moves over to the open one, and the effect gets much stronger.
 
 | Control | What it does |
 |---|---|
@@ -49,7 +49,7 @@ Choose a photo with one clear subject and some distance behind it. People, anima
 
 | Problem | Try |
 |---|---|
-| "Looking for your eyes" stays on | More light on the face, 30-50 cm away, camera half standing up |
+| "Looking for your eyes" stays on | More light on the face, 35-45 cm away, camera half standing up, fold at about 105 degrees |
 | It looks flat | Close one eye, dim the room, hide the controls, or use red and cyan glasses |
 | The figure looks stretched | It is right only from your own position. People beside you, and cameras, see it distorted |
 | Camera is off | Settings, Apps, HoloFold, Camera |
