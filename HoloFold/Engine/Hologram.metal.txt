@@ -1,0 +1,408 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Compiled when the app starts, so the project builds without Xcode's separate Metal download.
+
+struct Uniforms {
+    float4x4 clip;
+    float4 rest;    // eye the picture looks undistorted from
+    float4 eye;
+    float4 size;    // picture width, height (m), grid columns, rows
+    float4 base;    // bottom centre of the picture plane, point size in pixels
+    float4 range;   // back z, front z, reveal 0...1, time
+    float4 flags;   // layer (0 front, 1 filled-in back), style, isolated, pose (0 window, 1 tabletop, 2 book)
+    float4 extra;   // mirror in floor, brightness, stage width, stage height
+    float4 ring;    // light at the feet: centre x, z, half width, half depth
+};
+
+struct Varying {
+    float4 position [[position]];
+    float2 uv;
+    float3 world;
+    float pointSize [[point_size]];
+    float3 tint;
+    float alpha;
+};
+
+constant float3 cyan = float3(0.009, 0.503, 0.624);    // #17BCCF, linear
+constant float3 violet = float3(0.195, 0.147, 1.0);    // #7A6BFF, linear
+constexpr sampler smoothSampler(filter::linear, mip_filter::linear, address::clamp_to_edge, max_anisotropy(4));
+
+static float hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+
+// Pictures are born from blocks: 16 coarse steps down to full detail.
+static float2 blocks(float2 uv, float aspect, float reveal) {
+    if (reveal >= 0.999) return uv;
+    float n = exp2(floor(3.0 + reveal * 7.0));
+    float2 grid = float2(n, max(1.0, round(n / aspect)));
+    return (floor(uv * grid) + 0.5) / grid;
+}
+
+static float3 place(float2 uv, float disparity, constant Uniforms &u) {
+    float z = mix(u.range.x, u.range.y, disparity * smoothstep(0.0, 0.8, u.range.z));
+    float3 plane = float3(u.base.x + (uv.x - 0.5) * u.size.x, u.base.y + (1.0 - uv.y) * u.size.y, u.base.z);
+    // Slide each pixel along the ray from the resting eye, so from there the picture is exactly the photo.
+    float s = (z - u.rest.z) / (plane.z - u.rest.z);
+    float3 p = u.rest.xyz + (plane - u.rest.xyz) * s;
+    p.z = z;
+    if (u.extra.x > 0.5) p.y = -p.y;
+    return p;
+}
+
+vertex Varying meshVertex(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]], texture2d<float> maps [[texture(1)]]) {
+    uint columns = uint(u.size.z) + 1;
+    float2 uv = float2(id % columns, id / columns) / u.size.zw;
+    float4 m = maps.sample(smoothSampler, blocks(uv, u.size.x / u.size.y, u.range.z), level(0));
+    Varying out;
+    out.world = place(uv, u.flags.x > 0.5 ? m.a - 0.03 : m.r, u);
+    out.position = u.clip * float4(out.world, 1);
+    out.uv = uv;
+    out.pointSize = 1;
+    out.tint = 0;
+    out.alpha = 1;
+    return out;
+}
+
+// How much of the photo one screen pixel covers here, compared with an unbroken surface at the same depth.
+// 1 = intact, near 0 = stretched across a gap, negative = seen from behind. From the resting eye it is 1 everywhere.
+static float spread(Varying in, constant Uniforms &u) {
+    float3 sight = in.world - u.eye.xyz;
+    float3 wx = dfdx(in.world), wy = dfdy(in.world);
+    float2 flatX = wx.xy - sight.xy / sight.z * wx.z, flatY = wy.xy - sight.xy / sight.z * wy.z;
+    float2 scale = u.size.xy * (in.world.z - u.rest.z) / (u.base.z - u.rest.z);
+    float whole = (flatX.x * flatY.y - flatX.y * flatY.x) / (scale.x * scale.y);
+    float2 ux = dfdx(in.uv), uy = dfdy(in.uv);
+    float here = ux.x * uy.y - ux.y * uy.x;
+    return here / whole * (u.extra.x > 0.5 ? 1.0 : -1.0);
+}
+
+static float3 hologram(float3 c, float3 world, float edge, float time) {
+    float light = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float3 glow = mix(violet, cyan, smoothstep(0.02, 0.45, light)) * (0.10 + 2.3 * light) + pow(light, 2.2) * 0.8;
+    float3 colour = mix(c, glow, 0.74);
+    float lines = 0.72 + 0.28 * sin(world.y * 5200.0 - time * 5.0);
+    float sweep = smoothstep(0.012, 0.0, abs(fract(world.y * 6.0 - time * 0.16) - 0.5) / 6.0);
+    return colour * lines + cyan * (sweep * 0.30 + edge * 0.9);
+}
+
+fragment float4 meshFragment(Varying in [[stage_in]], constant Uniforms &u [[buffer(0)]],
+                             texture2d<float> front [[texture(0)]], texture2d<float> maps [[texture(1)]],
+                             texture2d<float> back [[texture(2)]]) {
+    float2 uv = blocks(in.uv, u.size.x / u.size.y, u.range.z);
+    float4 m = maps.sample(smoothSampler, in.uv, level(0));
+    bool filled = u.flags.x > 0.5;
+    if (!filled && m.g > 0.2 && spread(in, u) < 0.35) discard_fragment();
+
+    float alpha = 1;
+    if (u.flags.z > 0.5) {
+        alpha = smoothstep(0.35, 0.65, m.b);
+        if (alpha < 0.02) discard_fragment();
+    } else {
+        // The picture dissolves into the black of the room instead of ending in a hard frame.
+        float margin = u.flags.w == 0.0 ? 0.015 : 0.07;
+        float2 e = smoothstep(0.0, margin, in.uv) * smoothstep(0.0, margin, 1.0 - in.uv);
+        alpha = e.x * e.y;
+    }
+    float3 c = filled ? back.sample(smoothSampler, uv).rgb : front.sample(smoothSampler, uv).rgb;
+    if (u.flags.y == 1.0) {
+        float2 px = 1.5 / float2(maps.get_width(), maps.get_height());
+        float edge = u.flags.z > 0.5
+            ? smoothstep(0.65, 0.35, abs(m.b - 0.5) * 2.0)
+            : saturate(abs(maps.sample(smoothSampler, in.uv + px, level(0)).r - maps.sample(smoothSampler, in.uv - px, level(0)).r) * 5.0);
+        c = hologram(c, in.world, edge, u.range.w);
+    }
+    if (u.extra.x > 0.5) alpha *= 0.26 * pow(saturate(1.0 + in.world.y / 0.05), 1.6);
+    return float4(c * u.extra.y * alpha, alpha);
+}
+
+vertex Varying pointVertex(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]],
+                           texture2d<float> front [[texture(0)]], texture2d<float> maps [[texture(1)]]) {
+    uint columns = uint(u.size.z) + 1;
+    float2 cell = float2(id % columns, id / columns);
+    float seed = hash(cell);
+    float2 uv = cell / u.size.zw;
+    float4 m = maps.sample(smoothSampler, uv, level(0));
+    float3 p = place(uv, m.r, u);
+    float t = u.range.w;
+    p += float3(sin(t * 1.1 + seed * 40.0), cos(t * 0.9 + seed * 70.0), sin(t * 0.7 + seed * 20.0)) * 0.00045;
+    // While appearing, the points fly in from a cloud.
+    float away = 1.0 - smoothstep(0.0, 1.0, u.range.z * 1.5 - seed * 0.5);
+    p += (float3(hash(cell + 3.1), hash(cell + 7.7), hash(cell + 1.3)) - 0.5) * float3(0.14, 0.14, 0.10) * away;
+
+    float3 c = front.sample(smoothSampler, uv, level(1)).rgb;
+    float alpha = u.flags.z > 0.5 ? smoothstep(0.4, 0.6, m.b) : 1.0;
+    Varying out;
+    out.world = p;
+    out.position = u.clip * float4(p, 1);
+    out.uv = uv;
+    out.tint = (c * 1.25 + mix(violet, cyan, m.r) * 0.05) * (0.75 + 0.5 * seed) * u.extra.y;
+    out.alpha = alpha * (1.0 - away * 0.6);
+    if (u.extra.x > 0.5) out.alpha *= 0.25 * smoothstep(0.035, 0.0, -p.y);
+    out.pointSize = alpha < 0.1 ? 0.0 : u.base.w * (0.7 + 0.6 * m.r) * distance(u.rest.xyz, u.base.xyz) / distance(u.eye.xyz, p);
+    if (alpha < 0.1) out.position = float4(0, 0, -1, 1);
+    return out;
+}
+
+fragment float4 pointFragment(Varying in [[stage_in]], float2 at [[point_coord]]) {
+    float r = length(at - 0.5) * 2.0;
+    float a = smoothstep(1.0, 0.7, r) * in.alpha;
+    if (a < 0.05) discard_fragment();
+    return float4(in.tint * a, a);
+}
+
+// Dust in the beam: cheap depth cues in front of and behind the glass.
+vertex Varying dustVertex(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
+    float a = hash(float2(id, 1.7)), b = hash(float2(id, 9.2)), c = hash(float2(id, 4.4));
+    float t = u.range.w;
+    bool table = u.flags.w == 1.0;
+    float rise = fract(b + t * (0.008 + 0.012 * c));
+    float3 p = float3((a - 0.5) * u.extra.z * 1.1 + sin(t * 0.3 + a * 30.0) * 0.004,
+                      table ? rise * u.extra.w * 1.1 : (rise - 0.5) * u.extra.w,
+                      mix(u.range.x * 1.2, table ? 0.06 : 0.03, c));
+    Varying out;
+    out.world = p;
+    out.position = u.clip * float4(p, 1);
+    out.uv = 0;
+    out.tint = mix(cyan, violet, a) * (0.4 + 0.6 * b);
+    out.alpha = sin(rise * 3.14159) * 0.55 * u.range.z;
+    out.pointSize = (3.0 + 5.0 * c) * 0.35 / distance(u.eye.xyz, p);
+    return out;
+}
+
+fragment float4 dustFragment(Varying in [[stage_in]], float2 at [[point_coord]]) {
+    float a = smoothstep(1.0, 0.0, length(at - 0.5) * 2.0);
+    return float4(in.tint * a * a * in.alpha, 0);
+}
+
+// Floor of the table stage: a dotted plane that runs under the wall, and a ring of light at the feet.
+vertex Varying floorVertex(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
+    float2 q = float2(id & 1, id >> 1);
+    float3 p = float3((q.x - 0.5) * 0.5, 0, mix(-0.25, 0.1, q.y));
+    Varying out;
+    out.world = p;
+    out.position = u.clip * float4(p, 1);
+    out.uv = q; out.tint = 0; out.alpha = 1; out.pointSize = 1;
+    return out;
+}
+
+fragment float4 floorFragment(Varying in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
+    float2 p = in.world.xz;
+    float2 cell = p / 0.008;
+    float2 near = abs(fract(cell) - 0.5) * 0.008;
+    float w = fwidth(p.x) * 0.7;
+    float dots = 1.0 - smoothstep(0.00035, 0.00035 + w, length(near));
+    float fade = exp(-dot(p, p) * 90.0);
+    float2 c = (p - u.ring.xy) / u.ring.zw;
+    float ring = length(c);
+    float pulse = 0.85 + 0.15 * sin(u.range.w * 1.6);
+    float halo = exp(-pow((ring - 1.0) * 14.0, 2.0)) * 0.55 + exp(-pow((ring - 1.0) * 4.0, 2.0)) * 0.12 + exp(-ring * ring * 1.6) * 0.06;
+    // Under a whole scene the ring would shine through the picture's gaps.
+    halo *= u.flags.z > 0.5 ? 1.0 : 0.0;
+    float3 light = mix(cyan, violet, smoothstep(-0.04, 0.04, p.x));
+    return float4((light * halo * pulse + mix(violet, cyan, 0.4) * dots * fade * 0.7) * u.range.z, 0);
+}
+
+// A faint violet wash behind a floating subject. Kept dark: black is what makes a hologram float.
+vertex Varying washVertex(uint id [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
+    float2 q = float2(id & 1, id >> 1) * 2.0 - 1.0;
+    float3 p = float3(q.x * 0.11, (u.flags.w == 1.0 ? u.extra.w * 0.5 : 0.0) + q.y * 0.11, u.range.x - 0.03);
+    Varying out;
+    out.world = p;
+    out.position = u.clip * float4(p, 1);
+    out.uv = q; out.tint = 0; out.alpha = 1; out.pointSize = 1;
+    return out;
+}
+
+fragment float4 washFragment(Varying in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
+    float a = pow(saturate(1.0 - length(in.uv)), 2.0);
+    float3 c = mix(violet * 0.5, cyan * 0.4, smoothstep(-0.6, 0.8, in.uv.x + in.uv.y * 0.4));
+    float noise = (hash(in.position.xy) - 0.5) * 0.004;
+    return float4(max(c * a * 0.20 + noise * a, 0.0) * u.range.z, 0);
+}
+
+// MARK: - Solid figures
+
+struct SolidUniforms {
+    float4x4 clip, model;
+    float4 eye;
+    float4 info;    // time, reveal 0...1, style, red and cyan glasses
+    float4 floor;   // floor height, centre z, figure scale, pass (0 figure, 1 mirror image, 2 shadow)
+    float4 room;    // half width, bottom, top, 1 on a table
+};
+
+struct SolidIn { packed_float3 position, normal; packed_float4 tangent; packed_float2 uv; };
+
+struct SolidVarying {
+    float4 position [[position]];
+    float3 world, normal, tangent, local;
+    float side;
+    float2 uv;
+};
+
+constant float3 keyLight = float3(-0.42, 0.78, 0.46);
+
+static float3 stand(float3 local, constant SolidUniforms &u) {
+    float3 p = (u.model * float4(local, 1)).xyz;
+    if (u.floor.w == 1.0) p.y = 2.0 * u.floor.x - p.y;
+    if (u.floor.w == 2.0) p = float3(p.xz - keyLight.xz / keyLight.y * (p.y - u.floor.x), u.floor.x + 0.0002).xzy;
+    return p;
+}
+
+vertex SolidVarying solidVertex(uint id [[vertex_id]], constant SolidUniforms &u [[buffer(0)]], const device SolidIn *in [[buffer(1)]]) {
+    SolidIn v = in[id];
+    SolidVarying out;
+    out.local = float3(v.position);
+    out.world = stand(out.local, u);
+    out.position = u.clip * float4(out.world, 1);
+    out.normal = normalize((u.model * float4(float3(v.normal), 0)).xyz);
+    out.tangent = normalize((u.model * float4(float4(v.tangent).xyz, 0)).xyz);
+    out.side = float4(v.tangent).w;
+    out.uv = float2(v.uv);
+    return out;
+}
+
+static float3 lit(float3 n, float3 v, float3 l, float3 base, float metal, float rough) {
+    float nl = saturate(dot(n, l)), nv = saturate(dot(n, v)) + 1e-3;
+    float3 h = normalize(l + v);
+    float nh = saturate(dot(n, h)), a = rough * rough, a2 = a * a;
+    float d = a2 / (M_PI_F * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
+    float k = a * 0.5;
+    float g = 1.0 / ((nv * (1.0 - k) + k) * (nl * (1.0 - k) + k) * 4.0);
+    float3 f0 = mix(float3(0.04), base, metal);
+    float3 f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(h, v)), 5.0);
+    return (base * (1.0 - metal) / M_PI_F * (1.0 - f) + min(d * g, 12.0) * f) * nl;
+}
+
+// The studio as a reflection sees it: a soft box above, cyan on the left, violet on the right.
+static float3 studio(float3 d, float rough) {
+    float soft = mix(0.04, 0.5, rough);
+    float box = smoothstep(0.75 - soft, 0.75 + soft, d.y) * 1.5;
+    float left = smoothstep(0.55 - soft, 0.55 + soft, -d.x), right = smoothstep(0.55 - soft, 0.55 + soft, d.x);
+    return 0.10 + box + cyan * left * 1.1 + (violet * 0.7 + 0.1) * right;
+}
+
+fragment float4 solidFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]],
+                              texture2d<float> colour [[texture(0)]], texture2d<float> material [[texture(1)]], texture2d<float> bumps [[texture(2)]]) {
+    // It is built from the feet up, with a bright edge where it is still growing.
+    float grown = u.info.y * 1.25 - in.local.y - hash(floor(in.local.xz * 90.0)) * 0.08;
+    if (grown < 0.0) discard_fragment();
+
+    float3 base = colour.sample(smoothSampler, in.uv).rgb;
+    float2 orm = material.sample(smoothSampler, in.uv).gb;
+    float rough = clamp(orm.x, 0.16, 1.0), metal = orm.y;
+    float3 n = normalize(in.normal), t = normalize(in.tangent - n * dot(n, in.tangent));
+    float3 b = cross(n, t) * in.side, bump = bumps.sample(smoothSampler, in.uv).xyz * 2.0 - 1.0;
+    n = normalize(t * bump.x + b * bump.y + n * max(bump.z, 0.05));
+    // The mirror image is lit like the figure it copies.
+    float3 eye = u.eye.xyz, world = in.world;
+    if (u.floor.w == 1.0) { world.y = 2.0 * u.floor.x - world.y; eye.y = 2.0 * u.floor.x - eye.y; }
+    float3 v = normalize(eye - world);
+
+    float3 c = lit(n, v, normalize(keyLight), base, metal, rough) * 3.1;
+    c += lit(n, v, normalize(float3(-0.9, 0.25, -0.35)), base, metal, rough) * cyan * 3.4;
+    c += lit(n, v, normalize(float3(0.9, 0.30, -0.30)), base, metal, rough) * (violet + 0.08) * 3.0;
+    float3 f0 = mix(float3(0.04), base, metal);
+    float fresnel = pow(1.0 - saturate(dot(n, v)), 5.0);
+    c += base * (1.0 - metal) * mix(float3(0.06, 0.06, 0.10), float3(0.22, 0.23, 0.27), n.y * 0.5 + 0.5);
+    c += studio(reflect(-v, n), rough) * (f0 + (max(float3(1.0 - rough), f0) - f0) * fresnel) * 0.6;
+    // Painted lights, such as windows and thrusters, shine by themselves.
+    float peak = max3(base.r, base.g, base.b), low = min3(base.r, base.g, base.b);
+    c += base * smoothstep(0.55, 0.95, peak) * smoothstep(0.35, 0.75, (peak - low) / max(peak, 1e-3)) * 0.55;
+    // Darker near the floor, where the figure blocks its own light.
+    c *= mix(0.62, 1.0, smoothstep(0.0, 0.16, (world.y - u.floor.x) / u.floor.z));
+
+    if (u.info.z == 1.0) {
+        float rim = pow(1.0 - saturate(dot(n, v)), 2.2);
+        c = hologram(c, world, rim, u.info.x);
+    }
+    c += cyan * smoothstep(0.05, 0.0, grown) * 2.5;
+    // Roll off only the brightest part, by brightness and not per channel, so colours stay as painted.
+    float bright = max3(c.r, c.g, c.b);
+    if (bright > 0.6) c *= (0.6 + 0.4 * (1.0 - exp(-(bright - 0.6) / 0.4))) / bright;
+    // Blue things have almost no red, so the red eye gets the brightness instead.
+    if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));
+    float alpha = 1.0;
+    if (u.floor.w == 1.0) alpha = 0.30 * pow(saturate(1.0 - (world.y - u.floor.x) / (u.floor.z * 0.55)), 1.8);
+    return float4(c * alpha, alpha);
+}
+
+fragment float4 shadowFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]]) {
+    if (u.info.y * 1.25 < in.local.y) discard_fragment();
+    // Sharp at the feet, gone higher up, like a shadow from a large lamp.
+    return float4(0, 0, 0, 0.42 * saturate(1.0 - in.local.y * 1.15));
+}
+
+vertex Varying solidPointVertex(uint id [[vertex_id]], constant SolidUniforms &u [[buffer(0)]], const device SolidIn *in [[buffer(1)]],
+                                texture2d<float> colour [[texture(0)]]) {
+    SolidIn v = in[id];
+    float seed = hash(float2(id, 3.7)), t = u.info.x;
+    float3 p = stand(float3(v.position), u);
+    float away = 1.0 - smoothstep(0.0, 1.0, u.info.y * 1.5 - seed * 0.5);
+    p += float3(sin(t * 1.1 + seed * 40.0), cos(t * 0.9 + seed * 70.0), sin(t * 0.7 + seed * 20.0)) * 0.0003;
+    p += (float3(hash(float2(id, 1.1)), hash(float2(id, 5.3)), hash(float2(id, 8.9))) - 0.5) * 0.13 * away;
+    float3 n = normalize((u.model * float4(float3(v.normal), 0)).xyz);
+    float3 c = colour.sample(smoothSampler, float2(v.uv), level(2)).rgb;
+    Varying out;
+    out.world = p; out.uv = 0;
+    out.position = u.clip * float4(p, 1);
+    out.tint = c * (0.9 + 1.6 * saturate(dot(n, normalize(keyLight)))) + mix(violet, cyan, seed) * 0.06;
+    if (u.info.w > 0.5) out.tint.r = dot(out.tint, float3(0.30, 0.50, 0.20));
+    out.alpha = 1.0 - away * 0.6;
+    if (u.floor.w == 1.0) out.alpha *= 0.2;
+    out.pointSize = (1.0 + seed) * 2.0 / distance(u.eye.xyz, p);
+    // Points facing away would shine through the front.
+    if (dot(n, u.eye.xyz - p) < 0.0) out.position = float4(0, 0, -1, 1);
+    return out;
+}
+
+// A dark box behind the glass whose edges meet the edges of the display. Its lines shift against the figure, which gives the eye a scale for depth.
+vertex SolidVarying roomVertex(uint id [[vertex_id]], constant SolidUniforms &u [[buffer(0)]]) {
+    const float2 corners[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
+    float2 q = corners[id % 6];
+    uint wall = id / 6;
+    float w = u.room.x, low = u.room.y, high = u.room.z, deep = -0.13;
+    float3 p;
+    if (wall == 0) p = float3(mix(-w, w, q.x), mix(low, high, q.y), deep);
+    else if (wall == 1) p = float3(-w, mix(low, high, q.y), mix(deep, 0.0, q.x));
+    else if (wall == 2) p = float3(w, mix(low, high, q.y), mix(deep, 0.0, q.x));
+    else if (wall == 3) p = float3(mix(-w, w, q.x), low, mix(deep, 0.0, q.y));
+    else p = float3(mix(-w, w, q.x), high, mix(deep, 0.0, q.y));
+    SolidVarying out;
+    out.world = p;
+    out.position = u.clip * float4(p, 1);
+    out.local = float3(wall == 0 ? p.xy : wall < 3 ? p.zy : p.xz, 0) - float3(0, wall < 3 ? low : 0.0, 0);
+    out.normal = 0; out.tangent = 0; out.side = 0; out.uv = q;
+    return out;
+}
+
+fragment float4 roomFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]]) {
+    float2 cell = in.local.xy / (u.room.x / 4.0);
+    float2 gap = abs(fract(cell - 0.5) - 0.5), w = fwidth(cell);
+    float2 line = 1.0 - smoothstep(w * 0.6, w * 1.6, gap);
+    float lines = max(line.x, line.y);
+    float deep = saturate(-in.world.z / 0.13);
+    float3 tint = mix(cyan, violet, saturate(in.world.x / u.room.x * 0.5 + 0.5));
+    float3 c = tint * (lines * mix(0.20, 0.07, deep) + 0.010);
+    if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));
+    return float4(c * u.info.y, 0);
+}
+
+// The light the figure stands in.
+vertex SolidVarying poolVertex(uint id [[vertex_id]], constant SolidUniforms &u [[buffer(0)]]) {
+    float2 q = float2(id & 1, id >> 1) * 2.0 - 1.0;
+    float r = u.floor.z * 1.15;
+    SolidVarying out;
+    out.world = float3(q.x * r, u.floor.x, u.floor.y + q.y * r);
+    out.position = u.clip * float4(out.world, 1);
+    out.local = 0; out.normal = 0; out.tangent = 0; out.side = 0; out.uv = q;
+    return out;
+}
+
+fragment float4 poolFragment(SolidVarying in [[stage_in]], constant SolidUniforms &u [[buffer(0)]]) {
+    float r = length(in.uv);
+    float glow = pow(saturate(1.0 - r), 1.6) * 0.075;
+    float ring = exp(-pow((r - 0.72) * 46.0, 2.0)) * 0.5 + exp(-pow((r - 0.72) * 12.0, 2.0)) * 0.08;
+    float3 c = float3(0.75, 0.82, 1.0) * glow + mix(cyan, violet, saturate(in.uv.x * 0.5 + 0.5)) * ring * (0.85 + 0.15 * sin(u.info.x * 1.6));
+    if (u.info.w > 0.5) c.r = dot(c, float3(0.30, 0.50, 0.20));
+    return float4(c * u.info.y, 0);
+}

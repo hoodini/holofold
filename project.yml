@@ -1,0 +1,44 @@
+name: HoloFold
+options:
+  bundleIdPrefix: ai.yuv
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+targets:
+  HoloFold:
+    type: application
+    platform: iOS
+    sources: [HoloFold]
+    info:
+      path: HoloFold/Info.plist
+      properties:
+        CFBundleDisplayName: HoloFold
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        CFBundleAllowMixedLocalizations: true
+        UILaunchScreen: { UIColorName: "" }
+        UIAppFonts: [InterTight-Medium.ttf, InterTight-SemiBold.ttf, Assistant-Medium.ttf, Assistant-Bold.ttf]
+        NSCameraUsageDescription: The front camera finds your eyes so the hologram can follow your point of view. Frames never leave the phone.
+        NSPhotoLibraryAddUsageDescription: Saves the wallpapers you make to your photo library.
+        CADisableMinimumFrameDurationOnPhone: true
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: ai.yuv.holofold
+        CODE_SIGN_STYLE: Automatic
+        # The photo maths is far too slow without the optimiser, in Debug too.
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+  HoloFoldTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [HoloFoldTests]
+    dependencies: [{ target: HoloFold }]
+    settings:
+      base: { SWIFT_VERSION: "5.0", GENERATE_INFOPLIST_FILE: YES }
+schemes:
+  HoloFold:
+    build: { targets: { HoloFold: all, HoloFoldTests: [test] } }
+    test: { targets: [HoloFoldTests] }
